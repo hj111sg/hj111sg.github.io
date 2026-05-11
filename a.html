@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>自锁底保险扣飞机盒 - 刀模生成器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1e1e2f; color: #e2e8f0; font-family: sans-serif; }
+        #canvas-container { cursor: grab; background-image: radial-gradient(#334155 1px, transparent 1px); background-size: 20px 20px; }
+        #canvas-container:active { cursor: grabbing; }
+        input[type="number"] { background: #334155; border: 1px solid #475569; color: #fff; padding: 4px 8px; border-radius: 4px; width: 100%; outline: none; }
+        input[type="number"]:focus { border-color: #3b82f6; }
+        .panel { box-shadow: 2px 0 10px rgba(0,0,0,0.5); }
+    </style>
+</head>
+<body class="flex h-screen">
+
+    <!-- 左侧参数控制面板 -->
+    <div class="w-80 bg-slate-800 panel z-10 flex flex-col h-full">
+        <div class="p-5 border-b border-slate-700">
+            <h1 class="text-xl font-bold text-white mb-1">标准保险扣飞机盒</h1>
+            <p class="text-xs text-slate-400">参数化刀模生成器 2.0</p>
+        </div>
+
+        <div class="p-5 flex-1 overflow-y-auto space-y-4">
+            <div>
+                <label class="block text-sm mb-1 text-slate-300">盒内长 L (mm)</label>
+                <input type="number" id="valL" value="300" step="1">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-slate-300">盒内宽 W (mm)</label>
+                <input type="number" id="valW" value="200" step="1">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-slate-300">盒内高 D (mm)</label>
+                <input type="number" id="valD" value="50" step="1">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-slate-300">纸厚 T (工艺补偿基数)</label>
+                <input type="number" id="valT" value="1.5" step="0.1">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-slate-300">侧边插孔数量 STY1</label>
+                <input type="number" id="valSTY1" value="2" step="1" min="0" max="5">
+            </div>
+
+            <div class="mt-6 pt-4 border-t border-slate-700">
+                <div class="flex items-center space-x-2 text-xs text-slate-400 mb-2">
+                    <span class="w-3 h-3 rounded-full bg-blue-500 inline-block"></span> <span>切割实线 (蓝)</span>
+                    <span class="w-3 h-3 rounded-full bg-red-500 inline-block ml-3"></span> <span>压痕虚线 (红)</span>
+                </div>
+                <div class="flex items-center space-x-2 text-xs text-slate-400">
+                    <span class="w-3 h-3 rounded-full bg-green-500 inline-block opacity-50"></span> <span>3mm 出血外围 (绿)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="p-5 border-t border-slate-700 flex space-x-3">
+            <button onclick="downloadPNG()" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2 rounded shadow transition text-sm">导出 PNG</button>
+            <button onclick="downloadSVG()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-2 rounded shadow transition text-sm">导出 SVG</button>
+        </div>
+    </div>
+
+    <!-- 右侧绘图区 -->
+    <div id="canvas-container" class="flex-1 relative">
+        <canvas id="diecutter"></canvas>
+        <button onclick="autoCenter()" class="absolute bottom-6 right-6 bg-slate-700 hover:bg-slate-600 p-2 rounded-full shadow-lg transition" title="居中视图">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="currentColor" viewBox="0 0 256 256"><path d="M224,48V88a8,8,0,0,1-16,0V56H176a8,8,0,0,1,0-16h40A8,8,0,0,1,224,48ZM80,200H48V168a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H80a8,8,0,0,0,0-16Zm136-40a8,8,0,0,0-8,8v32H176a8,8,0,0,0,0,16h40a8,8,0,0,0,8-8V168A8,8,0,0,0,216,160ZM48,88V56H80a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8V88a8,8,0,0,0,16,0Z"></path></svg>
+        </button>
+    </div>
+
+<script>
+// ====================
+// 核心数学引擎与路径生成
+// ====================
+let L, W, D, T, STY1;
+let of, of2, x2, x3, d1, d2, d3, w5, f5, sw, sd, sp, td, f, y7, x7, r1, r4, r8, y2;
+
+class CADPath {
+    constructor() { this.cmds = []; }
+    moveTo(x, y) { this.cmds.push({t:'M', x, y}); }
+    lineTo(x, y) { this.cmds.push({t:'L', x, y}); }
+    quadTo(cx, cy, x, y) { this.cmds.push({t:'Q', cx, cy, x, y}); }
+
+    drawToContext(ctx) {
+        ctx.beginPath();
+        if(this.cmds.length === 0) return;
+        ctx.moveTo(this.cmds[0].x, -this.cmds[0].y);
+        for(let i=1; i<this.cmds.length; i++) {
+            let c = this.cmds[i];
+            if(c.t === 'M') ctx.moveTo(c.x, -c.y);
+            else if(c.t === 'L') ctx.lineTo(c.x, -c.y);
+            else if(c.t === 'Q') ctx.quadraticCurveTo(c.cx, -c.cy, c.x, -c.y);
+        }
+        ctx.stroke();
+    }
+
+    toSVGPath() {
+        let d = "";
+        for(let c of this.cmds) {
+            if(c.t === 'M') d += `M ${c.x.toFixed(2)} ${-c.y.toFixed(2)} `;
+            else if(c.t === 'L') d += `L ${c.x.toFixed(2)} ${-c.y.toFixed(2)} `;
+            else if(c.t === 'Q') d += `Q ${c.cx.toFixed(2)} ${-c.cy.toFixed(2)}, ${c.x.toFixed(2)} ${-c.y.toFixed(2)} `;
+        }
+        return d;
+    }
+}
+
+let outerCuts = new CADPath();
+let innerCuts = new CADPath();
+let creases = new CADPath();
+
+function calculateFormulas() {
+    L = parseFloat(document.getElementById('valL').value) || 300;
+    W = parseFloat(document.getElementById('valW').value) || 200;
+    D = parseFloat(document.getElementById('valD').value) || 50;
+    T = parseFloat(document.getElementById('valT').value) || 1.5;
+    STY1 = parseInt(document.getElementById('valSTY1').value) || 0;
+
+    // 参数公式推演 (严格遵循原图拓扑)
+    of = T * 4;                 // 保险扣耳朵外延
+    of2 = T * 2;                // 保险扣耳朵内缩
+    x2 = D * 0.15;              // 侧墙内外折角偏移
+    x3 = D * 0.3;               // 侧翻折片大斜切补偿
+    d1 = D - T;                 // 侧墙内翻尺寸 (略小于D)
+    d2 = D - T;                 // 前墙高度
+    d3 = D;                     // 顶盖插片高度
+    w5 = W + T * 2;             // 顶盖有效高度 (包裹底层所以略大)
+    f5 = D - T;                 // 上盖左右防尘襟片宽度
+    f = L / 3;                  // 前墙左右防尘片长度
+    sw = D;                     // 侧边插孔长度
+    sd = Math.max(D * 0.18, 9); // 插孔宽度 (限制最小9mm)
+    sp = W / 2;                 // 插孔中心间距 (基于W分布)
+    td = 4;                     // 插片倒刺长度 (恒定)
+
+    y7 = T;                     // 顶盖插片水平微缩
+    x7 = T;
+    y2 = T * 2;                 // 耳朵厚度
+
+    // 圆角常量
+    r1 = 10;
+    r4 = 5;
+    r8 = 0;                     // 顶部中心缺口(暂时置0为平线)
+}
+
+function generateDiecut() {
+    outerCuts = new CADPath();
+    innerCuts = new CADPath();
+    creases = new CADPath();
+
+    // =============== Y轴垂直层级坐标基准 ===============
+    let Y_bot = -W/2;                     // 底板下沿
+    let Y_top = W/2;                      // 底板上沿
+    let Y_bw_top = Y_top + D;             // 后墙上沿
+    let Y_lid_top = Y_bw_top + w5;        // 顶盖上沿
+    let Y_tuck_top = Y_lid_top + d3;      // 插片(前舌)上沿
+    let Y_front_bot = Y_bot - d2;         // 前墙下沿
+
+    // =================================================
+    // 1. 外部切割轮廓 (一笔画出完美闭合)
+    // =================================================
+    outerCuts.moveTo(L/2 - of2, Y_lid_top);
+
+    // [上盖右侧耳朵(保险扣)]
+    outerCuts.lineTo(L/2 - of2 + of, Y_lid_top);
+    outerCuts.lineTo(L/2 - of2 + of, Y_lid_top + y2);
+    outerCuts.quadTo(L/2 - y7, Y_tuck_top, L/2 - y7 - r4, Y_tuck_top);
+
+    // [插片顶边缘]
+    outerCuts.lineTo(-L/2 + y7 + r4, Y_tuck_top);
+
+    // [左侧耳朵]
+    outerCuts.quadTo(-L/2 + y7, Y_tuck_top, -L/2 + of2 - of, Y_lid_top + y2);
+    outerCuts.lineTo(-L/2 + of2 - of, Y_lid_top);
+    outerCuts.lineTo(-L/2, Y_lid_top);
+
+    // [左侧上盖防尘襟片]
+    outerCuts.lineTo(-L/2 - f5 + r1, Y_lid_top);
+    outerCuts.quadTo(-L/2 - f5, Y_lid_top, -L/2 - f5, Y_lid_top - r1);
+    outerCuts.lineTo(-L/2 - f5, Y_bw_top + r4);
+    outerCuts.quadTo(-L/2 - f5, Y_bw_top, -L/2 - f5 + r4, Y_bw_top);
+    outerCuts.lineTo(-L/2, Y_bw_top);
+
+    // [后墙左外缘]
+    outerCuts.lineTo(-L/2, Y_top);
+
+    // [左侧双层滚边侧墙]
+    outerCuts.lineTo(-L/2 - D, Y_top);                  // 内墙平边
+    outerCuts.lineTo(-L/2 - D - d1, Y_top - x3);        // 外墙大斜切
+
+    // 循环生成左侧插脚倒刺
+    for(let i = STY1 - 1; i >= 0; i--) {
+        let slotY = (i - (STY1 - 1) / 2) * sp;
+        outerCuts.lineTo(-L/2 - D - d1, slotY + sw/2);
+        outerCuts.lineTo(-L/2 - D - d1 - td, slotY + sw/2);
+        outerCuts.lineTo(-L/2 - D - d1 - td, slotY - sw/2);
+        outerCuts.lineTo(-L/2 - D - d1, slotY - sw/2);
+    }
+
+    outerCuts.lineTo(-L/2 - D - d1, Y_bot + x3);        // 外墙底部斜切
+    outerCuts.lineTo(-L/2 - D, Y_bot);                  // 返回内墙
+    outerCuts.lineTo(-L/2, Y_bot);
+
+    // [左侧前防尘襟片]
+    outerCuts.lineTo(-L/2 - f, Y_bot);
+    outerCuts.lineTo(-L/2 - f, Y_front_bot);
+    outerCuts.lineTo(-L/2, Y_front_bot);
+
+    // [前墙底边缘]
+    outerCuts.lineTo(L/2, Y_front_bot);
+
+    // [右侧前防尘襟片]
+    outerCuts.lineTo(L/2 + f, Y_front_bot);
+    outerCuts.lineTo(L/2 + f, Y_bot);
+    outerCuts.lineTo(L/2, Y_bot);
+
+    // [右侧双层滚边侧墙]
+    outerCuts.lineTo(L/2 + D, Y_bot);                   // 内墙平边
+    outerCuts.lineTo(L/2 + D + d1, Y_bot + x3);         // 外墙大斜切
+
+    // 循环生成右侧插脚倒刺
+    for(let i = 0; i < STY1; i++) {
+        let slotY = (i - (STY1 - 1) / 2) * sp;
+        outerCuts.lineTo(L/2 + D + d1, slotY - sw/2);
+        outerCuts.lineTo(L/2 + D + d1 + td, slotY - sw/2);
+        outerCuts.lineTo(L/2 + D + d1 + td, slotY + sw/2);
+        outerCuts.lineTo(L/2 + D + d1, slotY + sw/2);
+    }
+
+    outerCuts.lineTo(L/2 + D + d1, Y_top - x3);         // 外墙顶部斜切
+    outerCuts.lineTo(L/2 + D, Y_top);                   // 返回内墙
+    outerCuts.lineTo(L/2, Y_top);
+
+    // [后墙右外缘]
+    outerCuts.lineTo(L/2, Y_bw_top);
+
+    // [右侧上盖防尘襟片]
+    outerCuts.lineTo(L/2 + f5 - r4, Y_bw_top);
+    outerCuts.quadTo(L/2 + f5, Y_bw_top, L/2 + f5, Y_bw_top + r4);
+    outerCuts.lineTo(L/2 + f5, Y_lid_top - r1);
+    outerCuts.quadTo(L/2 + f5, Y_lid_top, L/2 + f5 - r1, Y_lid_top);
+    outerCuts.lineTo(L/2, Y_lid_top);
+
+    // 回到起点闭合
+    outerCuts.lineTo(L/2 - of2, Y_lid_top);
+
+    // =================================================
+    // 2. 内部切割线 (蓝 - 底板上的锁定插孔)
+    // =================================================
+    for(let i = 0; i < STY1; i++) {
+        let slotY = (i - (STY1 - 1) / 2) * sp;
+
+        // 左侧插孔
+        innerCuts.moveTo(-L/2, slotY + sw/2);
+        innerCuts.lineTo(-L/2 + sd, slotY + sw/2);
+        innerCuts.lineTo(-L/2 + sd, slotY - sw/2);
+        innerCuts.lineTo(-L/2, slotY - sw/2);
+
+        // 右侧插孔
+        innerCuts.moveTo(L/2, slotY + sw/2);
+        innerCuts.lineTo(L/2 - sd, slotY + sw/2);
+        innerCuts.lineTo(L/2 - sd, slotY - sw/2);
+        innerCuts.lineTo(L/2, slotY - sw/2);
+    }
+
+    // =================================================
+    // 3. 压痕线 (红 - 虚线折线)
+    // =================================================
+    // 水平主折线
+    creases.moveTo(-L/2, Y_bot); creases.lineTo(L/2, Y_bot);                 // 前墙 / 底板
+    creases.moveTo(-L/2, Y_top); creases.lineTo(L/2, Y_top);                 // 底板 / 后墙
+    creases.moveTo(-L/2, Y_bw_top); creases.lineTo(L/2, Y_bw_top);           // 后墙 / 上盖
+    creases.moveTo(-L/2 + of2, Y_lid_top); creases.lineTo(L/2 - of2, Y_lid_top); // 上盖 / 插舌
+
+    // 垂直侧边折线
+    creases.moveTo(-L/2, Y_front_bot); creases.lineTo(-L/2, Y_bot);          // 左前防尘片
+    creases.moveTo(L/2, Y_front_bot); creases.lineTo(L/2, Y_bot);            // 右前防尘片
+
+    // 滚边侧墙的内外折痕 (避开插孔部分如果需要，这里简化画全线)
+    creases.moveTo(-L/2, Y_bot); creases.lineTo(-L/2, Y_top);                // 左侧墙内折
+    creases.moveTo(L/2, Y_bot); creases.lineTo(L/2, Y_top);                  // 右侧墙内折
+    creases.moveTo(-L/2 - D, Y_bot); creases.lineTo(-L/2 - D, Y_top);        // 左侧墙外折
+    creases.moveTo(L/2 + D, Y_bot); creases.lineTo(L/2 + D, Y_top);          // 右侧墙外折
+
+    // 上盖防尘襟片折痕
+    creases.moveTo(-L/2, Y_bw_top); creases.lineTo(-L/2, Y_lid_top);         // 左防尘片
+    creases.moveTo(L/2, Y_bw_top); creases.lineTo(L/2, Y_lid_top);           // 右防尘片
+}
+
+// ====================
+// Canvas 渲染与视图控制
+// ====================
+const canvas = document.getElementById('diecutter');
+const ctx = canvas.getContext('2d');
+let scale = 1, offsetX = 0, offsetY = 0;
+let isDragging = false, startX, startY;
+
+function resize() {
+    canvas.width = canvas.parentElement.clientWidth;
+    canvas.height = canvas.parentElement.clientHeight;
+    draw();
+}
+
+function autoCenter() {
+    calculateFormulas();
+    generateDiecut();
+
+    // 精确计算物理包围盒宽高
+    let totalW = L + 2 * D + 2 * d1 + 2 * td + 40;
+    let Y_front_bot = -W/2 - d2;
+    let Y_tuck_top = W/2 + D + w5 + d3;
+    let totalH = Math.abs(Y_tuck_top - Y_front_bot) + 40;
+
+    let scaleX = canvas.width / totalW;
+    let scaleY = canvas.height / totalH;
+    scale = Math.min(scaleX, scaleY) * 0.85;
+
+    offsetX = canvas.width / 2;
+    // 重心纵向微调以居中
+    let centerY = (Y_tuck_top + Y_front_bot) / 2;
+    offsetY = canvas.height / 2 + centerY * scale;
+    draw();
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // 1. 绘制出血线 (绿：外轮廓向外扩充3mm的视觉表达)
+    ctx.lineWidth = 6 / scale;
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.4)';
+    outerCuts.drawToContext(ctx);
+
+    // 2. 绘制切割实线 (蓝)
+    ctx.lineWidth = 1.5 / scale;
+    ctx.strokeStyle = '#3b82f6';
+    outerCuts.drawToContext(ctx);
+    innerCuts.drawToContext(ctx);
+
+    // 3. 绘制压痕虚线 (红)
+    ctx.strokeStyle = '#ef4444';
+    ctx.setLineDash([6 / scale, 6 / scale]);
+    creases.drawToContext(ctx);
+    ctx.setLineDash([]);
+
+    ctx.restore();
+}
+
+// ====================
+// 交互事件与导出功能
+// ====================
+window.addEventListener('resize', resize);
+document.querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('input', () => {
+        calculateFormulas();
+        generateDiecut();
+        draw();
+    });
+});
+
+canvas.addEventListener('mousedown', e => {
+    isDragging = true;
+    startX = e.clientX - offsetX;
+    startY = e.clientY - offsetY;
+    canvas.style.cursor = 'grabbing';
+});
+window.addEventListener('mouseup', () => { isDragging = false; canvas.style.cursor = 'grab'; });
+window.addEventListener('mousemove', e => {
+    if(!isDragging) return;
+    offsetX = e.clientX - startX;
+    offsetY = e.clientY - startY;
+    draw();
+});
+canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const zoom = Math.exp(e.deltaY * -0.001);
+
+    const mouseX = e.clientX - canvas.parentElement.offsetLeft;
+    const mouseY = e.clientY - canvas.parentElement.offsetTop;
+    offsetX = mouseX - (mouseX - offsetX) * zoom;
+    offsetY = mouseY - (mouseY - offsetY) * zoom;
+
+    scale *= zoom;
+    draw();
+});
+
+function downloadPNG() {
+    const link = document.createElement('a');
+    link.download = '标准保险扣飞机盒_刀模.png';
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = 3000;
+    offCanvas.height = 3000;
+    const offCtx = offCanvas.getContext('2d');
+    offCtx.fillStyle = '#ffffff';
+    offCtx.fillRect(0, 0, 3000, 3000);
+
+    let totalW = L + 2 * D + 2 * d1 + 2 * td + 40;
+    let Y_front_bot = -W/2 - d2;
+    let Y_tuck_top = W/2 + D + w5 + d3;
+    let totalH = Math.abs(Y_tuck_top - Y_front_bot) + 40;
+
+    let exportScale = 2500 / Math.max(totalW, totalH);
+    let centerY = (Y_tuck_top + Y_front_bot) / 2;
+
+    offCtx.translate(1500, 1500 + centerY * exportScale);
+    offCtx.scale(exportScale, exportScale);
+    offCtx.lineJoin = 'round'; offCtx.lineCap = 'round';
+
+    offCtx.lineWidth = 1.5 / exportScale; offCtx.strokeStyle = '#0000FF';
+    outerCuts.drawToContext(offCtx); innerCuts.drawToContext(offCtx);
+    offCtx.strokeStyle = '#FF0000'; offCtx.setLineDash([6/exportScale, 6/exportScale]);
+    creases.drawToContext(offCtx);
+
+    link.href = offCanvas.toDataURL('image/png');
+    link.click();
+}
+
+function downloadSVG() {
+    let Y_front_bot = -W/2 - d2;
+    let Y_tuck_top = W/2 + D + w5 + d3;
+
+    let minX = - (L/2 + D + d1 + td) - 10;
+    let minY = - Y_tuck_top - 10;
+    let maxW = (L + 2*D + 2*d1 + 2*td) + 20;
+    let maxH = Math.abs(Y_tuck_top - Y_front_bot) + 20;
+
+    let svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${maxW} ${maxH}">
+    <style>
+        .bleed { fill: none; stroke: #22c55e; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; opacity: 0.3; }
+        .cut { fill: none; stroke: #0000FF; stroke-width: 0.5; stroke-linejoin: round; stroke-linecap: round; }
+        .crease { fill: none; stroke: #FF0000; stroke-width: 0.5; stroke-dasharray: 2,2; }
+    </style>
+    <path class="bleed" d="${outerCuts.toSVGPath()}" />
+    <path class="cut" d="${outerCuts.toSVGPath()} ${innerCuts.toSVGPath()}" />
+    <path class="crease" d="${creases.toSVGPath()}" />
+</svg>`;
+    const blob = new Blob([svgStr], {type: "image/svg+xml"});
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = '标准保险扣飞机盒_刀模矢量.svg';
+    link.click();
+}
+
+// 初始化
+resize();
+autoCenter();
+</script>
+</body>
+</html>
